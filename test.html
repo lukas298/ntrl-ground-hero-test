@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+html,body{margin:0;background:#ffffff;color:#141414;-webkit-font-smoothing:antialiased}
+a{color:#141414;text-decoration:none}
+a:hover{color:#777777}
+</style>
+</helmet>
+<div style="font-family:'Archivo',Helvetica,Arial,sans-serif;background:#ffffff;color:#141414">
+  <div ref="{{ trackRef }}" style="position:relative;height:100vh">
+    <div style="position:relative;height:100vh;overflow:hidden">
+      <div ref="{{ canvasRef }}" style="position:absolute;inset:0"></div>
+      <header style="position:fixed;top:0;left:0;right:0;z-index:10;display:flex;justify-content:space-between;align-items:center;gap:24px;padding:clamp(20px,3vw,40px);pointer-events:none">
+        <a href="#" style="pointer-events:auto;display:block;line-height:0"><img ref="{{ logoRef }}" src="assets/logo.png" alt="Logo" style="height:80px;width:auto;display:block"></a>
+        <nav style="pointer-events:auto;display:flex;gap:24px;font-size:13px;letter-spacing:0.04em">
+          <a href="#">Pieces</a>
+          <a href="#">Archive</a>
+          <a href="#">Bag (0)</a>
+        </nav>
+      </header>
+      <div style="position:absolute;inset:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));grid-auto-rows:minmax(0,1fr);pointer-events:none">
+        <div style="position:relative;min-height:0">
+          <div style="position:absolute;left:clamp(20px,3vw,40px);bottom:clamp(20px,4vh,40px);font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#555555;display:flex;flex-direction:column;gap:6px">
+            <div ref="{{ readoutRef }}"></div>
+            <div ref="{{ statusRef }}">Loading surface</div>
+          </div>
+        </div>
+        <div style="position:relative;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;padding:clamp(72px,10vh,104px) clamp(20px,3vw,40px) clamp(20px,4vh,40px);gap:24px">
+          <div style="flex:1;min-height:0;display:flex;align-items:center;justify-content:center">
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <section style="min-height:70vh;display:flex;align-items:center;padding:clamp(48px,10vh,120px) clamp(20px,4vw,48px)">
+    <p style="margin:0;max-width:30ch;font-size:clamp(20px,2.2vw,28px);line-height:1.3;text-wrap:pretty">The surface is never flat.</p>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;logoSize&quot;:{&quot;editor&quot;:&quot;range&quot;,&quot;default&quot;:80,&quot;min&quot;:24,&quot;max&quot;:200,&quot;step&quot;:2,&quot;unit&quot;:&quot;px&quot;,&quot;tsType&quot;:&quot;number&quot;},&quot;lightPosition&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;default&quot;:&quot;close-top&quot;,&quot;options&quot;:[&quot;close-top&quot;,&quot;side-graze&quot;,&quot;fallback-high&quot;],&quot;tsType&quot;:&quot;string&quot;},&quot;shadowRate&quot;:{&quot;editor&quot;:&quot;range&quot;,&quot;default&quot;:3,&quot;min&quot;:1,&quot;max&quot;:8,&quot;step&quot;:0.5,&quot;unit&quot;:&quot;×&quot;,&quot;tsType&quot;:&quot;number&quot;},&quot;emerge&quot;:{&quot;editor&quot;:&quot;range&quot;,&quot;default&quot;:6,&quot;min&quot;:2,&quot;max&quot;:18,&quot;step&quot;:1,&quot;unit&quot;:&quot;mm&quot;,&quot;tsType&quot;:&quot;number&quot;}}">
+class Component extends DCLogic {
+  trackRef = React.createRef();
+  canvasRef = React.createRef();
+  readoutRef = React.createRef();
+  statusRef = React.createRef();
+  logoRef = React.createRef();
+  applyLogo() { const l = this.logoRef.current; if (l) l.style.height = (this.props.logoSize ?? 80) + 'px'; }
+  componentDidUpdate() { this.applyLogo(); }
+  target = 0; current = 0;
+
+  componentDidMount() { this.applyLogo(); this.init().catch(e => { console.error(e); if (this.statusRef.current) this.statusRef.current.textContent = 'Load failed'; }); }
+  componentWillUnmount() {
+    this.dead = true;
+    cancelAnimationFrame(this.raf);
+    window.removeEventListener('scroll', this.onScroll, true);
+    this.ro && this.ro.disconnect();
+    this.renderer && this.renderer.dispose();
+  }
+
+  findTips(p) {
+    let zmax = -1e9;
+    for (let i = 2; i < p.length; i += 3) zmax = Math.max(zmax, p[i]);
+    const pts = [];
+    for (let i = 0; i < p.length; i += 3) if (p[i + 2] > zmax - 3) pts.push([p[i], p[i + 1], p[i + 2]]);
+    pts.sort((a, b) => b[2] - a[2]);
+    const tips = [];
+    for (const q of pts) if (!tips.some(t => Math.hypot(t[0] - q[0], t[1] - q[1]) < 10)) tips.push(q);
+    return tips;
+  }
+
+  async init() {
+    const THREE = await import('https://unpkg.com/three@0.184.0/build/three.module.js');
+    const data = await (await fetch('./multispike.json')).json();
+    if (this.dead) return;
+    const host = this.canvasRef.current;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setClearColor(0xffffff, 0);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.domElement.style.cssText = 'display:block;width:100%;height:100%';
+    host.appendChild(renderer.domElement);
+    this.renderer = renderer;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 100);
+
+    const tips = this.findTips(data[0].p);
+    const uniforms = {
+      uTips: { value: tips.map(t => new THREE.Vector2(t[0], t[1])) },
+      uR1: { value: 60 }, uZ0: { value: 0.8 }, uZ1: { value: 6 },
+    };
+    const mat = new THREE.MeshStandardMaterial({ name: 'white', color: 0xffffff, roughness: 0.9, metalness: 0 });
+    mat.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, uniforms);
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vLocal;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLocal = position;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>
+varying vec3 vLocal;
+uniform vec2 uTips[${tips.length}];
+uniform float uR1; uniform float uZ0; uniform float uZ1;`)
+        .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+float dmin = 1e9;
+for (int k = 0; k < ${tips.length}; k++) dmin = min(dmin, distance(vLocal.xy, uTips[k]));
+if (dmin > uR1) discard;`)
+        .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+gl_FragColor.rgb = mix(vec3(1.0), gl_FragColor.rgb, smoothstep(uZ0, uZ1, vLocal.z));`);
+    };
+    const pivot = new THREE.Group();
+    data.forEach(m => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(m.p, 3));
+      if (m.n) g.setAttribute('normal', new THREE.Float32BufferAttribute(m.n, 3));
+      g.setIndex(m.i);
+      if (!m.n) g.computeVertexNormals();
+      const mesh = new THREE.Mesh(g, mat);
+      mesh.name = m.name || 'multispike';
+      mesh.castShadow = mesh.receiveShadow = true;
+      pivot.add(mesh);
+    });
+    // spike cluster bounds (mm) -> world units, centered
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    tips.forEach(t => { x0 = Math.min(x0, t[0]); x1 = Math.max(x1, t[0]); y0 = Math.min(y0, t[1]); y1 = Math.max(y1, t[1]); });
+    const pad = 30;
+    pivot.scale.setScalar(0.01);
+    pivot.position.set(-(x0 + x1) / 200, -(y0 + y1) / 200, 0);
+    scene.add(pivot);
+    this.cluster = { w: (x1 - x0 + pad * 2) / 100, h: (y1 - y0 + pad * 2) / 100 };
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xa8a8a8, 0.4));
+    const front = new THREE.DirectionalLight(0xffffff, 0.45);
+    front.position.set(-1.5, -1, 5);
+    // finite light fixed to the screen; the object scrolls past it
+    const sun = new THREE.SpotLight(0xffffff, 2.3, 0, 1.45, 0.8, 0);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.near = 0.05; sun.shadow.camera.far = 20;
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.03;
+    sun.shadow.radius = 4;
+    scene.add(front, sun, sun.target);
+
+    Object.assign(this, { scene, camera, uniforms, sun });
+    this.resize = () => {
+      const w = host.clientWidth, h = host.clientHeight;
+      if (!w || !h) return;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      this.layout();
+    };
+    this.ro = new ResizeObserver(this.resize);
+    this.ro.observe(host);
+    this.onScroll = () => {
+      const el = this.trackRef.current; if (!el) return;
+      const r = el.getBoundingClientRect();
+      const span = r.height - window.innerHeight;
+      this.target = -r.top;
+    };
+    window.addEventListener('scroll', this.onScroll, true);
+    this.resize(); this.onScroll();
+    this.current = this.target;
+    if (this.statusRef.current) this.statusRef.current.textContent = '';
+    const tick = () => {
+      if (this.dead) return;
+      this.current = this.target;
+      this.frame(this.current);
+      renderer.render(scene, camera);
+      this.raf = requestAnimationFrame(tick);
+    };
+    tick();
+  }
+
+  // fixed camera distance + aim point: cluster sits in the left half (landscape) or top half (portrait)
+  layout() {
+    const cam = this.camera, { w, h } = this.cluster, a = cam.aspect;
+    const tanH = Math.tan(cam.fov * Math.PI / 360);
+    let Vh, aim;
+    if (a >= 1) {
+      Vh = Math.max(h / 0.86, w / (0.48 * a));
+      aim = new this.THREE_V(((0.5 - 0.27) * Vh * a), 0);
+    } else {
+      Vh = Math.max(h / 0.5, w / (0.9 * a));
+      aim = new this.THREE_V(0, -(0.5 - 0.29) * Vh);
+    }
+    this.dist = Vh / (2 * tanH);
+    this.aim = aim;
+  }
+  THREE_V = function (x, y) { this.x = x; this.y = y; };
+
+  frame(scrollPx) {
+    const cam = this.camera;
+    if (!this.aim) return;
+    this.uniforms.uZ1.value = this.props.emerge ?? 6;
+    const d = this.dist;
+    cam.position.set(this.aim.x, this.aim.y, d);
+    cam.up.set(0, 1, 0);
+    cam.lookAt(this.aim.x, this.aim.y, 0);
+    // world units per CSS px at the panel plane
+    const h = this.renderer.domElement.clientHeight || 1;
+    const perPx = (2 * d * Math.tan(cam.fov * Math.PI / 360)) / h;
+    // light positions are fixed to the screen (offsets from the hero's resting center)
+    // FALLBACK: "fallback-high" is the user-approved position if the others don't look right
+    const LIGHTS = {
+      'close-top': [0.35, 1.35, 0.42],
+      'side-graze': [-1.9, 0.5, 0.45],
+      'fallback-high': [0.54, 2.7, 1.11],
+    };
+    const L = LIGHTS[this.props.lightPosition] || LIGHTS['close-top'];
+    const dy = scrollPx * perPx;
+    // light travels faster than the page so shadows change more per px scrolled
+    const ly = dy * (this.props.shadowRate ?? 3);
+    this.sun.position.set(L[0], L[1] - ly, L[2]);
+    this.sun.target.position.set(0, -dy, 0);
+  }
+
+  renderVals() {
+    return { logoRef: this.logoRef, trackRef: this.trackRef, canvasRef: this.canvasRef, readoutRef: this.readoutRef, statusRef: this.statusRef };
+  }
+}
+</script>
+</body>
+</html>
